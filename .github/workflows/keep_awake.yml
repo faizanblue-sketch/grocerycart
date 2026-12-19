@@ -1,0 +1,73 @@
+name: Keep GroCart awake
+
+# Streamlit Community Cloud puts an app to sleep after ~12 hours without visitors.
+# This opens the app in a headless browser every 6 hours and, if it is asleep,
+# clicks "Yes, get this app back up!".
+#
+# SETUP (once): GitHub repo > Settings > Secrets and variables > Actions > New repository secret
+#   Name: APP_URL     Value: https://YOUR-APP-NAME.streamlit.app
+# This file must sit at the REPOSITORY ROOT:  .github/workflows/keep_awake.yml
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"     # every 6 hours (UTC)
+  workflow_dispatch:            # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Open the app and wake it if needed
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          cat > /tmp/wake.py <<'PY'
+          import os, sys, time
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ.get("APP_URL", "").strip()
+          if not url.startswith("http"):
+              sys.exit("APP_URL secret is missing. Add it under Settings > Secrets and variables > Actions.")
+
+          WAKE = "get this app back up"
+
+          def asleep(page):
+              return page.get_by_text(WAKE, exact=False).count() > 0
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              for attempt in range(1, 4):
+                  page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                  page.wait_for_timeout(8000)
+                  if asleep(page):
+                      print(f"attempt {attempt}: app was asleep, clicking the wake button")
+                      page.get_by_role("button", name="Yes, get this app back up!").click()
+                      # waking takes a minute or two
+                      for _ in range(24):
+                          page.wait_for_timeout(5000)
+                          if not asleep(page):
+                              break
+                  page.wait_for_timeout(8000)
+                  if not asleep(page) and page.locator("[data-testid='stApp'], iframe").count() > 0:
+                      print("app is awake")
+                      browser.close()
+                      sys.exit(0)
+                  time.sleep(5)
+              browser.close()
+              sys.exit("could not confirm the app is awake")
+          PY
+          python /tmp/wake.py
